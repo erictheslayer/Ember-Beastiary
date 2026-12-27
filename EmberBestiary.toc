@@ -1,0 +1,9 @@
+## Interface: 11200
+## Title: Ember Bestiary
+## Notes: Learns the real health of every creature you fight, and keeps a book of them. Type /beast
+## Version: 0.3.0
+## SavedVariables: EmberBestiaryDB
+Learn.lua
+Share.lua
+Core.lua
+Window.lua
