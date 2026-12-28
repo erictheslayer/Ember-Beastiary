@@ -1,15 +1,16 @@
 -- Ember Bestiary: watches your target, feeds Learn.lua and shows the health.
 
 local EB = EmberBestiary
+local T = EB.T
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local SETTLE = 0.4 -- seconds without a change before a look counts
 local DB
 local fight             -- the fight with the current target, or nil
 local target            -- { name, level } of the target, if it belongs in the book
-local slain = {}        -- name -> when "You have slain" was last seen
-local seen = { hits = 0, empty = 0, looks = 0 } -- for /beast check
+local previous          -- the last fight and its target, for a death reported late
+local seen = { hits = 0, empty = 0, looks = 0, message = 0, log = 0, target = 0, xp = 0 } -- for /beast check
 local useLog = false    -- "chat" or "events": where to read damage if hits come without a number
-EB.VERSION = "0.3.0"
+EB.VERSION = "0.5.1"
 
 function EB.Say(text)
   DEFAULT_CHAT_FRAME:AddMessage("|cffff9a3cEmber Bestiary:|r " .. text)
@@ -20,7 +21,7 @@ local function Guard(f, ...)
   local ok, err = pcall(f, ...)
   if not ok and not failed then
     failed = true -- say it once, not every frame
-    EB.Say("|cffff6060something went wrong:|r " .. tostring(err))
+    EB.Say("|cffff6060" .. T("something went wrong:") .. "|r " .. tostring(err))
   end
 end
 EB.Guard = Guard
@@ -33,7 +34,7 @@ function EB.Number(n)
 end
 
 ---------------------------------------------------------------- the book's data
--- DB.beasts[name] = { kind, rank, zone, kills, seen, levels = { [level] = { lo, hi, fights, odd, hintLo, hintHi } } }
+-- DB.beasts[name] = { kind, rank, zone, kills, seen, ids, levels = { [level] = { lo, hi, fights, odd, hintLo, hintHi } } }
 -- Level -1 is a skull: too high to see.
 local function IsBeast(unit)
   return UnitExists(unit) and not UnitIsPlayer(unit) and not UnitPlayerControlled(unit)
@@ -69,8 +70,93 @@ local function Percent()
   return (UnitHealth("target") or 0) / max * 100
 end
 
+---------------------------------------------------------------- kills
+-- One death can be reported in up to four ways, and none of them always comes:
+--   message  "You have slain Wolf!", only for your own last hit
+--   log      PARTY_KILL in the combat log, for anyone in your group or a pet
+--   target   the creature you were fighting is dead
+--   xp       "Wolf dies, you gain 90 experience.", not for low level creatures
+-- Each death gives at most one of each. So within a few seconds the number of
+-- kills is the highest of the four, and never their sum.
+local TOGETHER = 3
+local deaths, logged, loggedCount, said = {}, {}, 0, {}
+
+local function Kill(name)
+  local b = Beast(name)
+  b.kills = b.kills + 1
+end
+
+local function Death(name, how)
+  local now = GetTime()
+  local d = deaths[name]
+  if not d or now - d.at > TOGETHER then
+    d = { count = 0 }
+    deaths[name] = d
+  end
+  d.at = now
+  d[how] = (d[how] or 0) + 1
+  seen[how] = seen[how] + 1
+  if d[how] > d.count then
+    d.count = d[how]
+    Kill(name)
+  end
+end
+
+local function FightDied(f, name)
+  if f.counted or not f.hitAt then return end
+  f.counted = true
+  Death(name, "target")
+end
+
+-- The combat log names the exact creature, by its code.
+local function LogDied(guid)
+  if not guid then return end
+  if fight and fight.guid == guid then
+    fight.died = true
+    FightDied(fight, target.name)
+  elseif previous and previous.fight.guid == guid and GetTime() - previous.at < 2 then
+    FightDied(previous.fight, previous.name)
+  end
+end
+
+local function Mine(name)
+  if not name then return false end
+  return name == UnitName("player") or name == UnitName("pet") or EB.GroupHas(name)
+end
+
+local function LogKill(killer, guid, name)
+  if not name or not Mine(killer) then return end
+  if guid then
+    if logged[guid] then return end
+    if loggedCount >= 200 then logged, loggedCount = {}, 0 end
+    logged[guid], loggedCount = true, loggedCount + 1
+  end
+  Death(name, "log")
+end
+
+local function DeathLine(line)
+  local name = EB.Slain(line)
+  if name then return Death(name, "message") end
+  name = EB.Dies(line)
+  if not name then return end
+  said[name] = GetTime()
+  if fight and target.name == name and UnitIsDead("target") then FightDied(fight, name) end
+end
+
 local changed, lookedAt, lastPercent = 0, nil, nil
+-- The game often drops your target the moment it dies, before we get to look.
+local function LeaveTarget()
+  if not fight or not target then return end
+  local now = GetTime()
+  if fight.hitAt and now - fight.hitAt < 1 then
+    if fight.died then EB.Look(fight, 0, true) end
+    if fight.died or now - (said[target.name] or -9) < 1 then FightDied(fight, target.name) end
+  end
+  previous = { fight = fight, name = target.name, at = now }
+end
+
 local function NewTarget()
+  LeaveTarget()
   Finish()
   target = nil
   if not IsBeast("target") then return end
@@ -79,6 +165,7 @@ local function NewTarget()
   if not name or not percent then return end
   target = { name = name, level = level }
   local b = Beast(name)
+  EB.Meet("target")
   b.kind = UnitCreatureType("target") or b.kind
   b.rank = UnitClassification("target") or b.rank
   local zone = GetRealZoneText and GetRealZoneText()
@@ -88,12 +175,8 @@ local function NewTarget()
   EB.Ask(name, level)
   if UnitIsDead("target") or percent <= 0 then return end
   fight = EB.NewFight(percent, percent >= 100 and not UnitAffectingCombat("target"))
+  fight.guid = UnitGUID and UnitGUID("target")
   changed, lastPercent, lookedAt = GetTime(), percent, nil
-end
-
-local function Kill(name)
-  local b = Beast(name)
-  b.kills = b.kills + 1
 end
 
 local function Damage(amount)
@@ -121,13 +204,14 @@ function EB.ReadLog(line, name)
   if not n then _, _, n = string.find(line, "^You [hc]r?it " .. p .. " for (%d+)") end
   if not n then _, _, n = string.find(line, "^" .. p .. " suffers (%d+)") end
   if not n then _, _, n = string.find(line, "^You reflect (%d+) %a+ damage to " .. p) end
-  return tonumber(n)
+  return tonumber(n) or EB.ReadChinese(line, p)
 end
 
 local function Combat(unit, action, amount)
   if unit ~= "target" or not fight then return end
   amount = tonumber(amount)
   if action == "WOUND" then
+    fight.hitAt = GetTime()
     if amount and amount > 0 then
       if useLog then useLog = false end -- numbers do come, so use them
       Damage(amount)
@@ -148,7 +232,10 @@ end
 -- The combat log of later game versions, in case this client sends it.
 local AMOUNT = { SWING_DAMAGE = 9, SPELL_DAMAGE = 12, SPELL_PERIODIC_DAMAGE = 12, RANGE_DAMAGE = 12, DAMAGE_SHIELD = 12 }
 local function LogEvent(...)
-  local what, name = select(2, ...), (select(7, ...))
+  local _, what, _, from, _, guid, name = ...
+  if what == "UNIT_DIED" then return LogDied(guid) end
+  if what == "PARTY_KILL" then return LogKill(from, guid, name) end
+  if not useLog or not target then return end
   local n = AMOUNT[what] and name == target.name and tonumber((select(AMOUNT[what], ...)))
   if not n then return end
   if useLog ~= "events" then
@@ -158,27 +245,19 @@ local function LogEvent(...)
   Damage(n)
 end
 
-local function Death(line)
-  local _, _, name = string.find(line or "", "^You have slain (.+)!$")
-  if name then
-    slain[name] = GetTime()
-    Kill(name)
-  end
-end
-
 local function Watch()
   if not fight then return end
   local percent = Percent()
   if not percent then return end
   local now = GetTime()
+  local dead = percent <= 0 or UnitIsDead("target")
+  if dead then FightDied(fight, target.name) end
   if percent ~= lastPercent then
     lastPercent, changed, lookedAt = percent, now, nil
   end
   if lookedAt or now - changed < SETTLE then return end
   lookedAt = now
   seen.looks = seen.looks + 1
-  local dead = percent <= 0 or UnitIsDead("target")
-  local helped = fight.dealt > 0
   EB.Look(fight, dead and 0 or percent, dead)
   if not dead then
     -- untouched and out of combat: count from here
@@ -187,8 +266,6 @@ local function Watch()
     end
     return
   end
-  -- someone else landed the last hit, so there was no "You have slain"
-  if helped and now - (slain[target.name] or -9) > 3 then Kill(target.name) end
   Finish()
 end
 
@@ -305,14 +382,16 @@ local function Draw()
 end
 
 local function Hover()
-  if not DB.tip or not IsBeast("mouseover") then return end
+  if not IsBeast("mouseover") then return end
+  EB.Meet("mouseover")
+  if not DB.tip then return end
   local name = UnitName("mouseover")
   local b = name and DB.beasts[name]
   if not b then return end
   local max = EB.MaxText(b.levels[UnitLevel("mouseover")])
   if not max and b.kills == 0 then return end
-  if max then GameTooltip:AddDoubleLine("Health", max, 1, 0.60, 0.24, 1, 1, 1) end
-  if b.kills > 0 then GameTooltip:AddDoubleLine("Killed", EB.Number(b.kills), 1, 0.60, 0.24, 1, 1, 1) end
+  if max then GameTooltip:AddDoubleLine(T("Health"), max, 1, 0.60, 0.24, 1, 1, 1) end
+  if b.kills > 0 then GameTooltip:AddDoubleLine(T("Killed"), EB.Number(b.kills), 1, 0.60, 0.24, 1, 1, 1) end
   GameTooltip:Show()
 end
 
@@ -323,23 +402,30 @@ end
 
 function EB.Forget(name)
   if target and target.name == name then fight, target = nil, nil end
+  EB.ForgetIds(name)
   DB.beasts[name] = nil
 end
 
 function EB.Check()
-  EB.Say("version " .. EB.VERSION .. ". Hits with a number: " .. seen.hits .. (seen.last and " (last one " .. seen.last .. ")" or "")
-    .. ", without: " .. seen.empty .. ", looks: " .. seen.looks .. (useLog and ", reading the combat log (" .. useLog .. ")" or ""))
-  if not target then return EB.Say("no creature targeted.") end
+  local line = T("version %s. Hits with a number: %d, without: %d, looks: %d", EB.VERSION, seen.hits, seen.empty, seen.looks)
+  if seen.last then line = line .. ", " .. T("last hit %s", seen.last) end
+  if useLog then line = line .. ", " .. T("reading the combat log (%s)", useLog) end
+  EB.Say(line .. ", " .. T("client language: %s", EB.CLIENT))
+  EB.Say(T("deaths noticed: %d by message, %d by combat log, %d by target, %d by experience", seen.message, seen.log, seen.target, seen.xp))
+  if not target then return EB.Say(T("no creature targeted.")) end
   local e = Stored(target.name, target.level)
-  local line = target.name .. ", level " .. target.level .. ", " .. string.format("%d", Percent() or 0) .. "%"
+  line = T("%s, level %s, %d%%", target.name, tostring(target.level), Percent() or 0)
   if fight then
-    line = line .. ", damage seen " .. fight.dealt .. (fight.full and " from full health" or "") .. (fight.bad and " (skipped)" or "")
+    line = line .. ", " .. T("damage seen: %d", fight.dealt)
+    if fight.full then line = line .. ", " .. T("from full health") end
+    if fight.bad then line = line .. ", " .. T("skipped") end
   end
-  EB.Say(line)
+  local guid = UnitGUID and UnitGUID("target")
+  EB.Say(line .. ", " .. T("creature ID: %s", tostring(EB.ReadGuid(guid) or T("none"))) .. " (" .. tostring(guid) .. ")")
   if e and e.hi then
-    EB.Say("known: between " .. EB.Number(e.lo) .. " and " .. EB.Number(e.hi) .. " after " .. e.fights .. " fights")
+    EB.Say(T("known: between %s and %s after %d fights", EB.Number(e.lo), EB.Number(e.hi), e.fights or 0))
   end
-  EB.Say("game's own target bar: " .. (GameBar() and "found" or "not found, using my own bar"))
+  EB.Say(GameBar() and T("game's own target bar: found") or T("game's own target bar: not found, using my own bar"))
 end
 
 ---------------------------------------------------------------- the first version's book
@@ -382,12 +468,13 @@ local function Start()
   if DB.tip == nil then DB.tip = true end
   if DB.sync == nil then DB.sync = true end
   EB.DB = DB
+  EB.StartIds()
   PlaceBar()
 end
 
 local ev = CreateFrame("Frame", "EmberBestiaryEvents")
 for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_TARGET_CHANGED", "UNIT_COMBAT",
-    "CHAT_MSG_COMBAT_HOSTILE_DEATH", "UPDATE_MOUSEOVER_UNIT", "PLAYER_LOGOUT",
+    "CHAT_MSG_COMBAT_HOSTILE_DEATH", "CHAT_MSG_COMBAT_XP_GAIN", "UPDATE_MOUSEOVER_UNIT", "PLAYER_LOGOUT",
     "CHAT_MSG_ADDON", "PARTY_MEMBERS_CHANGED", "RAID_ROSTER_UPDATE", "COMBAT_LOG_EVENT_UNFILTERED" }) do
   pcall(ev.RegisterEvent, ev, e)
 end
@@ -407,20 +494,22 @@ ev:SetScript("OnEvent", function(_, e, a, b, c, d, ...)
   elseif e == "UNIT_COMBAT" then
     Guard(Combat, a, b, d)
   elseif e == "CHAT_MSG_COMBAT_HOSTILE_DEATH" then
-    Guard(Death, a)
+    Guard(DeathLine, a)
+  elseif e == "CHAT_MSG_COMBAT_XP_GAIN" then
+    local name = EB.Gains(a)
+    if name then Guard(Death, name, "xp") end
   elseif e == "UPDATE_MOUSEOVER_UNIT" then
     Guard(Hover)
   elseif e == "PLAYER_LOGOUT" then
+    Guard(LeaveTarget)
     Guard(Finish)
   elseif e == "CHAT_MSG_ADDON" then
     if a == EB.PREFIX and b and d then Guard(EB.Hear, b, d, c) end
   elseif e == "PARTY_MEMBERS_CHANGED" or e == "RAID_ROSTER_UPDATE" then
     Guard(EB.Roster)
   elseif e == "COMBAT_LOG_EVENT_UNFILTERED" then
-    if useLog and target then
-      if select("#", ...) > 0 then Guard(LogEvent, a, b, c, d, ...)
-      else Guard(LogEvent, a, b, c, d, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12) end
-    end
+    if select("#", ...) > 0 then Guard(LogEvent, a, b, c, d, ...)
+    else Guard(LogEvent, a, b, c, d, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12) end
   elseif isLog[e] and useLog == "chat" and target and a then
     Guard(function() Damage(EB.ReadLog(a, target.name) or 0) end)
   end

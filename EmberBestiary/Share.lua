@@ -2,22 +2,26 @@
 --
 -- Copies in the same party or raid talk over the hidden addon channel:
 --   Q;name;level                       who knows this creature?
---   R;name;level;lo;hi;rank;kind;zone  its health is between lo and hi
+--   R;name;level;lo;hi;rank;kind;zone;numbers  its health is between lo and hi
+--   I;number;level                     the same as Q, by creature number (see Ids.lua)
 --   H;version;ask                      hello. ask = 1 wants a hello back
 --   B~record~record~...                a piece of my whole book
 --   E;count                            that was all of it
--- A record is name;level;lo;hi;rank;kind;zone, with lo and hi empty if unknown.
+-- A record is name;level;lo;hi;rank;kind;zone;numbers, with lo and hi empty if
+-- unknown. Numbers are what other languages know the creature by, like 7885,7886.
 -- Exported text is the same records in one long line.
 --
 -- Only health you measured yourself is passed on, so a mistake can't travel.
 -- Kills are your own and are never sent.
 
 local EB = EmberBestiary
+local T = EB.T
 EB.PREFIX = "EMBERBEAST"
 local LINE = 230         -- bytes in one message
 local GAP = 0.25         -- seconds between messages
 local AGAIN = 120        -- seconds before the whole book is sent by itself again
 local PART = 200         -- creatures in one piece of exported text
+local IDS = 4            -- creature numbers in one record
 local MOST = 20000       -- names the book may grow to from other players
 
 local queue, bulk = {}, {}
@@ -25,9 +29,10 @@ local nextSend = 0
 local asked, answer = {}, {}
 local greeted, peers, sentTo = {}, {}, {} -- names of players
 local helloAt, bookAt, lastBook, manual
-local incoming = {}      -- sender -> { got, new }
+local incoming = {}      -- sender -> { got, new, other, waiting }
+local foreign = {}       -- players we said that about
 
-local function Clean(s) return (string.gsub(tostring(s or ""), "[;|~%c]", "")) end
+local function Clean(s) return (string.gsub(tostring(s or ""), "[;|~\1-\31\127]", "")) end
 local function Key(name, level) return Clean(name) .. ";" .. level end
 local function Channel()
   if (GetNumRaidMembers() or 0) > 0 then return "RAID" end
@@ -48,11 +53,15 @@ local function Record(name, level)
   if e and e.hi and EB.Estimate({ lo = e.lo, hi = e.hi }) then
     lo, hi = math.floor(e.lo), math.ceil(e.hi)
   end
-  return table.concat({ Clean(name), level, lo, hi, RANKS[b.rank or ""] or "", Clean(b.kind), Clean(b.zone) }, ";"), lo ~= ""
+  local ids = EB.IdList(b)
+  return table.concat({ Clean(name), level, lo, hi, RANKS[b.rank or ""] or "", Clean(b.kind), Clean(b.zone),
+    table.concat(ids, ",", 1, math.min(#ids, IDS)) }, ";"), lo ~= ""
 end
 
--- Puts one record in the book. Returns nil if it makes no sense, otherwise
--- true, and true again if it told us something new.
+-- Puts one record in the book. Returns nil if it makes no sense or can't be
+-- matched, otherwise true, and true again if it told us something new. The third
+-- is "waiting" for a creature we haven't met, or "other" if there was no way to
+-- match a name in another language.
 local function Take(record)
   local f = {}
   for part in string.gmatch(record .. ";", "([^;]*);") do table.insert(f, part) end
@@ -64,6 +73,26 @@ local function Take(record)
     if not (lo and hi and lo >= 0 and hi >= 1 and hi <= 50000000 and lo <= hi) then return end
     if not EB.Estimate({ lo = lo, hi = hi }) then return end
   end
+  local ids = {}
+  for n in string.gmatch(f[8] or "", "%d+") do
+    n = tonumber(n)
+    if n >= 1 and n <= 16777215 and #ids < IDS then table.insert(ids, n) end
+  end
+
+  local same = EB.SameLanguage(name)
+  if not same then
+    if not ids[1] then return nil, nil, "other" end
+    name = nil
+    for _, id in ipairs(ids) do name = name or EB.NameOf(id) end
+    if not name then
+      local new = false
+      if lo then
+        for _, id in ipairs(ids) do new = EB.Wait(id, level, lo, hi) or new end
+      end
+      return true, new, "waiting"
+    end
+  end
+
   local fresh = false
   if not EB.DB.beasts[name] then
     local n = 0
@@ -72,19 +101,21 @@ local function Take(record)
     fresh = true
   end
   local b = EB.Beast(name)
-  b.rank = b.rank or RANK_NAMES[f[5] or ""] or (f[5] ~= "" and f[5] and string.len(f[5]) > 1 and string.sub(f[5], 1, 12)) or nil
-  b.kind = b.kind or f[6] ~= "" and f[6] and string.sub(f[6], 1, 40) or nil
-  b.zone = b.zone or f[7] ~= "" and f[7] and string.sub(f[7], 1, 60) or nil
+  b.rank = b.rank or RANK_NAMES[f[5] or ""] or nil
+  if same then -- the type and zone are words too, so only take our own language's
+    b.kind = b.kind or f[6] ~= "" and f[6] and string.sub(f[6], 1, 40) or nil
+    b.zone = b.zone or f[7] ~= "" and f[7] and string.sub(f[7], 1, 60) or nil
+    if not b.ids then
+      for _, id in ipairs(ids) do if not EB.NameOf(id) then EB.AddId(name, id) end end
+    end
+  end
   local e = b.levels[level]
   if not e then
     e = {}
     b.levels[level] = e
     fresh = true
   end
-  if lo and (not e.hintHi or hi - lo < e.hintHi - e.hintLo) then
-    if not EB.Estimate(e) then fresh = true end
-    e.hintLo, e.hintHi = lo, hi
-  end
+  if lo and EB.Hint(e, lo, hi) then fresh = true end
   return true, fresh
 end
 
@@ -117,6 +148,8 @@ function EB.Ask(name, level)
   if asked[key] and GetTime() - asked[key] < 300 then return end
   asked[key] = GetTime()
   Send("Q;" .. key)
+  local id = EB.IdList(EB.DB.beasts[name])[1]
+  if id then Send("I;" .. id .. ";" .. level) end
 end
 
 ---------------------------------------------------------------- the whole book
@@ -158,6 +191,8 @@ local function Members()
   return t
 end
 
+function EB.GroupHas(name) return Members()[name] end
+
 -- Someone joined or left.
 function EB.Roster()
   if not EB.DB then return end
@@ -181,33 +216,36 @@ end
 -- /beast sync: send mine now, and ask everybody for theirs.
 function EB.Sync()
   if not Channel() then
-    return EB.Say("you're not in a party or raid. Join one with somebody who has Ember Bestiary, or type /beast guild to send your book to your guild.")
+    return EB.Say(T("you're not in a party or raid. Join one with somebody who has Ember Bestiary, or type /beast guild to send your book to your guild."))
   end
   manual = GetTime()
   sentTo = {}
   queue = {}
   Send("H;" .. EB.VERSION .. ";2")
   local n, seconds = SendBook()
-  EB.Say("sending " .. n .. " creatures to your group, about " .. seconds .. " seconds. It pauses while you fight.")
+  EB.Say(T("sending %d creatures to your group, about %d seconds. It pauses while you fight.", n, seconds))
 end
 
 function EB.SyncGuild()
-  if not (IsInGuild and IsInGuild()) then return EB.Say("you're not in a guild.") end
-  if bulk[1] then return EB.Say("still sending, try again in a moment.") end
+  if not (IsInGuild and IsInGuild()) then return EB.Say(T("you're not in a guild.")) end
+  if bulk[1] then return EB.Say(T("still sending, try again in a moment.")) end
   local n, seconds = SendBook("GUILD")
-  EB.Say("sending " .. n .. " creatures to guild members who are online and have the addon, about " .. seconds .. " seconds.")
+  EB.Say(T("sending %d creatures to guild members who are online and have the addon, about %d seconds.", n, seconds))
 end
 
 local function Book(line, sender)
   local t = incoming[sender]
   if not t then
-    t = { got = 0, new = 0 }
+    t = { got = 0, new = 0, other = 0, waiting = 0 }
     incoming[sender] = t
   end
   for r in string.gmatch(string.sub(line, 3), "[^~]+") do
-    local ok, fresh = Take(r)
+    local ok, fresh, how = Take(r)
+    if how == "other" then t.other = t.other + 1 end
     if ok then t.got = t.got + 1 end
-    if fresh then t.new = t.new + 1 end
+    if fresh then
+      if how == "waiting" then t.waiting = t.waiting + 1 else t.new = t.new + 1 end
+    end
   end
 end
 
@@ -215,10 +253,18 @@ local function BookDone(sender)
   local t = incoming[sender]
   incoming[sender] = nil
   if not t then return end
-  if t.new > 0 then
-    EB.Say("got " .. t.new .. " new " .. (t.new == 1 and "creature or level" or "creatures or levels") .. " from " .. sender .. ".")
+  if t.new > 0 or t.waiting > 0 then
+    if t.new > 0 then EB.Say(T("got %d new creatures or levels from %s.", t.new, sender)) end
+    if t.waiting > 0 then
+      EB.Say(T("got health for %d creatures from %s, who plays in another language. You'll see it when you meet them.", t.waiting, sender))
+    end
+  elseif t.got == 0 and t.other > 0 then
+    if not foreign[sender] then
+      foreign[sender] = true -- once is enough
+      EB.Say(T("%s plays in another language and sent creatures without an ID, so they can't be matched. An ID is added when a creature is met again.", sender))
+    end
   elseif manual and GetTime() - manual < 600 then
-    EB.Say(sender .. " had nothing you didn't know.")
+    EB.Say(T("%s had nothing you didn't know.", sender))
   end
   if EB.Changed then EB.Changed() end
 end
@@ -245,9 +291,10 @@ function EB.Hear(line, sender, channel)
       bookAt = GetTime() + 2 + math.random() * 3
       if ask ~= "2" and lastBook then bookAt = math.max(bookAt, lastBook + AGAIN) end
     end
-  elseif what == "Q;" then
+  elseif what == "Q;" or what == "I;" then
     -- wait a moment, so that not everybody answers at once
-    local _, _, name, level = string.find(line, "^Q;([^;]+);(%-?%d+)$")
+    local _, _, name, level = string.find(line, "^%u;([^;]+);(%-?%d+)$")
+    if what == "I;" then name = EB.NameOf(tonumber(name) or 0) end
     level = tonumber(level)
     if name and EB.Stored(name, level) then
       answer[Key(name, level)] = { at = GetTime() + 0.3 + math.random() * 1.2, name = name, level = level }
@@ -307,13 +354,14 @@ function EB.Export()
 end
 
 -- Returns how many were read and how many were new, or nil and what's wrong.
--- The last value is true if some of the text is missing.
+-- Then true if some of the text is missing, how many in another language couldn't
+-- be matched, and how many are waiting to be met.
 function EB.Import(text)
-  text = string.gsub(text or "", "[%c|]", "")
+  text = string.gsub(text or "", "[\1-\31\127|]", "")
   if not string.find(text, "EmberBestiary1~", 1, true) then
-    return nil, "That isn't text from Ember Bestiary's Export."
+    return nil, T("That isn't text from Ember Bestiary's Export.")
   end
-  local got, new, seen, expected = 0, 0, 0, 0
+  local got, new, seen, expected, others, waiting = 0, 0, 0, 0, 0, 0
   local open = 0
   for r in string.gmatch(text, "[^~]+") do
     local _, _, n = string.find(r, "^END(%d+)$")
@@ -323,10 +371,12 @@ function EB.Import(text)
       open = open + 1
     else
       seen = seen + 1
-      local ok, fresh = Take(r)
+      local ok, fresh, how = Take(r)
+      if how == "other" then others = others + 1 end
+      if how == "waiting" then waiting = waiting + 1 end
       if ok then got = got + 1 end
       if fresh then new = new + 1 end
     end
   end
-  return got, new, open ~= 0 or seen < expected
+  return got, new, open ~= 0 or seen < expected, others, waiting
 end

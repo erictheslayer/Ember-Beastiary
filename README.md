@@ -1,4 +1,4 @@
-# Ember Bestiary 0.3.0
+# Ember Bestiary 0.5.1
 
 Shows the real health of creatures in Emberveil (1.12.1 client) and keeps a book of everything you fight. Made with Claude.
 
@@ -10,7 +10,11 @@ The game only gives enemy health as a percentage. This addon compares each hit w
 - **Guild:** click **Send to guild**. Members who are online and have 0.3.0 or newer get your book.
 - **Anyone else:** click **Export**, copy the text and send it. They click **Import** and paste it.
 
+This also works between languages, because creatures are matched by their ID. If you haven't met a creature yet, its health shows up when you do.
+
 Kills are never shared, and your own measurements are always kept. Only health you measured yourself is passed on.
+
+Works on the English and Chinese clients. 支持简体中文客户端。
 
 ## Install
 
@@ -33,6 +37,9 @@ Close the game and unzip into `Interface\AddOns`, so you get `AddOns\EmberBestia
 
 ## Changelog
 
+- **0.5.1** Counts kills that were missed when the target disappeared at once, or when your group or pet landed the last hit. Creatures you only know from others show `-` instead of 0 kills.
+- **0.5.0** Creatures have an ID, so English and Chinese players can swap books.
+- **0.4.0** Chinese client support, with all texts in Simplified Chinese.
 - **0.3.0** Swaps whole books with your group, sends to the guild, and has Export and Import.
 - **0.2.0** Health is worked out more exactly and gets closer with every fight. Shares with your group. Keeps the creatures saved by 0.1.0.
 - **0.1.0** First version.

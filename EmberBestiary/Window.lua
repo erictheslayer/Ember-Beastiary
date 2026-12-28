@@ -1,6 +1,7 @@
 -- Ember Bestiary: the book, the minimap button and /beast.
 
 local EB = EmberBestiary
+local T = EB.T
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local W, PAD, ROWS, ROW_H, TOP = 400, 10, 12, 22, -84
 local ORANGE, DIM = { 1, 0.60, 0.24 }, { 0.70, 0.62, 0.54 }
@@ -20,11 +21,6 @@ local function Label(parent, c, font)
   c = c or { 1, 1, 1 }
   fs:SetTextColor(c[1], c[2], c[3])
   return fs
-end
-
-local function Cut(s, max)
-  if string.len(s) <= max then return s end
-  return (string.gsub(string.sub(s, 1, max), "[\192-\255][\128-\191]*$", "")) .. ".."
 end
 
 local function Btn(parent, w, h, text, onClick)
@@ -99,7 +95,7 @@ if search.SetTextInsets then search:SetTextInsets(6, 6, 0, 0) end
 Solid(search, "BACKGROUND", 0.16, 0.11, 0.08):SetAllPoints(search)
 local hint = Label(search, DIM)
 hint:SetPoint("LEFT", search, "LEFT", 6, 0)
-hint:SetText("Search name, type or zone")
+hint:SetText(T("Search name, type or zone"))
 search:SetScript("OnMouseDown", function() search:SetFocus() end)
 search:SetScript("OnEscapePressed", function() search:ClearFocus() end)
 search:SetScript("OnEnterPressed", function() search:ClearFocus() end)
@@ -109,7 +105,7 @@ search:SetScript("OnTextChanged", function()
 end)
 
 local sorts = {}
-for i, d in ipairs({ { "seen", "Newest" }, { "name", "Name" }, { "kills", "Kills" } }) do
+for i, d in ipairs({ { "seen", T("Newest") }, { "name", T("Name") }, { "kills", T("Kills") } }) do
   local b = Btn(win, 62, 20, d[2], function() sort, page = d[1], 1; Refresh() end)
   b:SetPoint("TOPLEFT", win, "TOPLEFT", W - PAD - 194 + (i - 1) * 66, -32)
   local line = Solid(b, "OVERLAY", ORANGE[1], ORANGE[2], ORANGE[3])
@@ -120,7 +116,7 @@ for i, d in ipairs({ { "seen", "Newest" }, { "name", "Name" }, { "kills", "Kills
 end
 
 -- where each column starts, and how wide it is
-local COLUMNS = { { "Creature", 6, 176 }, { "Level", 186, 50 }, { "Health", 240, 90 }, { "Killed", 334, 44 } }
+local COLUMNS = { { T("Creature"), 6, 176 }, { T("Level"), 186, 50 }, { T("Health"), 240, 90 }, { T("Killed"), 334, 44 } }
 local function Columns(parent, c)
   local t = {}
   for i, d in ipairs(COLUMNS) do
@@ -138,7 +134,7 @@ heads:SetHeight(18)
 for i, fs in ipairs(Columns(heads, DIM)) do fs:SetText(COLUMNS[i][1]) end
 
 ---------------------------------------------------------------- the list
-local RANKS = { elite = "Elite", rareelite = "Rare elite", rare = "Rare", worldboss = "Boss" }
+local RANKS = { elite = T("Elite"), rareelite = T("Rare elite"), rare = T("Rare"), worldboss = T("Boss") }
 
 local function LevelName(l) return l == -1 and "??" or tostring(l) end
 
@@ -159,7 +155,7 @@ local function HealthCell(b)
       last = text
     end
   end
-  if not first then return "learning" end
+  if not first then return T("learning") end
   return first == last and first or first .. " - " .. last
 end
 
@@ -197,16 +193,19 @@ local function RowTip(r)
   if RANKS[b.rank or ""] then table.insert(about, RANKS[b.rank]) end
   if b.kind then table.insert(about, b.kind) end
   if #about > 0 then GameTooltip:AddLine(table.concat(about, " "), 1, 1, 1) end
-  if b.zone then GameTooltip:AddLine("Last seen in " .. b.zone, DIM[1], DIM[2], DIM[3]) end
+  if not b.seen and b.kills == 0 then GameTooltip:AddLine(T("Learned from another player"), DIM[1], DIM[2], DIM[3]) end
+  local ids = EB.IdList(b)
+  if ids[1] then GameTooltip:AddLine("ID " .. table.concat(ids, ", "), DIM[1], DIM[2], DIM[3]) end
+  if b.zone then GameTooltip:AddLine(T("Last seen in %s", b.zone), DIM[1], DIM[2], DIM[3]) end
   for _, l in ipairs(Levels(b)) do
     local e = b.levels[l]
     local max, off = EB.MaxText(e)
-    local right = "not known yet"
+    local right = T("not known yet")
     if max then
-      right = max .. " health"
-      if off > 0.01 then right = right .. string.format(" (give or take %d%%)", math.ceil(off * 100)) end
+      right = T("%s health", max)
+      if off > 0.01 then right = right .. T(" (give or take %d%%)", math.ceil(off * 100)) end
     end
-    GameTooltip:AddDoubleLine("Level " .. LevelName(l), right, ORANGE[1], ORANGE[2], ORANGE[3], 1, 1, 1)
+    GameTooltip:AddDoubleLine(T("Level %s", LevelName(l)), right, ORANGE[1], ORANGE[2], ORANGE[3], 1, 1, 1)
   end
   GameTooltip:Show()
 end
@@ -246,22 +245,23 @@ function Refresh()
     if d then
       r.name, r.beast = d.name, d.b
       local rank = d.b.rank
-      r.cells[1]:SetText(Cut(d.name, 28))
+      r.cells[1]:SetText(EB.Cut(d.name, 28))
       if RANKS[rank or ""] then r.cells[1]:SetTextColor(1, 0.82, 0.30) else r.cells[1]:SetTextColor(1, 1, 1) end
       r.cells[2]:SetText(LevelCell(d.b))
       local health = HealthCell(d.b)
       r.cells[3]:SetText(health)
-      if health == "learning" then r.cells[3]:SetTextColor(DIM[1], DIM[2], DIM[3]) else r.cells[3]:SetTextColor(1, 1, 1) end
-      r.cells[4]:SetText(EB.Number(d.b.kills))
+      if health == T("learning") then r.cells[3]:SetTextColor(DIM[1], DIM[2], DIM[3]) else r.cells[3]:SetTextColor(1, 1, 1) end
+      -- a creature you only know from others has no kills to show
+      r.cells[4]:SetText((d.b.seen or d.b.kills > 0) and EB.Number(d.b.kills) or "-")
       r:Show()
     else
       r:Hide()
     end
   end
   if #list == 0 then
-    foot:SetText(text == "" and "Empty so far. Target and fight something." or "Nothing found.")
+    foot:SetText(text == "" and T("Empty so far. Target and fight something.") or T("Nothing found."))
   else
-    foot:SetText(#list .. (#list == 1 and " creature" or " creatures") .. ", page " .. page .. " of " .. pages)
+    foot:SetText(T("Creatures: %d, page %d of %d", #list, page, pages))
   end
 end
 
@@ -271,7 +271,7 @@ function EB.Changed() if win:IsShown() then Refresh() end end
 -- One long line, because a one-line box keeps its text inside its own edges.
 local paper = CreateFrame("Frame", "EmberBestiaryText", UIParent)
 paper:SetWidth(W)
-paper:SetHeight(150)
+paper:SetHeight(164)
 paper:SetFrameStrata("DIALOG")
 paper:SetPoint("CENTER", UIParent, "CENTER", 0, 60)
 paper:EnableMouse(true)
@@ -285,7 +285,7 @@ paperHelp:SetWidth(W - PAD * 2)
 local box = CreateFrame("EditBox", "EmberBestiaryTextBox", paper)
 box:SetWidth(W - PAD * 2)
 box:SetHeight(24)
-box:SetPoint("TOPLEFT", paper, "TOPLEFT", PAD, -74)
+box:SetPoint("TOPLEFT", paper, "TOPLEFT", PAD, -88)
 box:SetFrameLevel(paper:GetFrameLevel() + 5)
 box:SetAutoFocus(false)
 box:SetMaxLetters(0)
@@ -303,15 +303,15 @@ local function Select()
 end
 local go = Btn(paper, 90, 22, "", function() end)
 go:SetPoint("BOTTOMLEFT", paper, "BOTTOMLEFT", PAD, 10)
-local paperClose = Btn(paper, 70, 22, "Close", function() paper:Hide() end)
+local paperClose = Btn(paper, 70, 22, T("Close"), function() paper:Hide() end)
 paperClose:SetPoint("BOTTOMRIGHT", paper, "BOTTOMRIGHT", -PAD, 10)
 box:SetScript("OnMouseDown", function() if exporting then Select() else box:SetFocus() end end)
 
 local function ShowPart()
   box:SetText(parts[part])
-  local which = #parts > 1 and " (part " .. part .. " of " .. #parts .. ")" or ""
-  paperTitle:SetText("Export" .. which)
-  go.label:SetText("Next part")
+  local which = #parts > 1 and T(" (part %d of %d)", part, #parts) or ""
+  paperTitle:SetText(T("Export") .. which)
+  go.label:SetText(T("Next part"))
   if #parts > 1 then go:Show() else go:Hide() end
   Select()
 end
@@ -319,20 +319,19 @@ end
 local function OpenExport()
   local n, known
   parts, n, known = EB.Export()
-  if n == 0 then return EB.Say("the book is empty, so there's nothing to export.") end
+  if n == 0 then return EB.Say(T("the book is empty, so there's nothing to export.")) end
   part, exporting = 1, true
-  paperHelp:SetText("Press Ctrl+C to copy, then paste it to a friend or in a text file. "
-    .. n .. " creatures and levels, " .. known .. " with health you measured.")
+  paperHelp:SetText(T("Press Ctrl+C to copy, then paste it to a friend or in a text file. %d creatures and levels, %d with health you measured.", n, known))
   paper:Show()
   ShowPart()
 end
 
 local function OpenImport()
   exporting = false
-  paperTitle:SetText("Import")
-  paperHelp:SetText("Click the box, press Ctrl+V to paste the exported text, then click Import. Your own numbers and kills are kept.")
+  paperTitle:SetText(T("Import"))
+  paperHelp:SetText(T("Click the box, press Ctrl+V to paste the exported text, then click Import. Your own numbers and kills are kept."))
   box:SetText("")
-  go.label:SetText("Import")
+  go.label:SetText(T("Import"))
   go:Show()
   paper:Show()
   box:SetFocus()
@@ -344,20 +343,22 @@ go:SetScript("OnClick", function()
     return ShowPart()
   end
   EB.Guard(function()
-    local got, new, missing = EB.Import(box:GetText())
+    local got, new, missing, others, waiting = EB.Import(box:GetText())
     if not got then return paperHelp:SetText(new) end
     box:SetText("")
-    paperHelp:SetText("Read " .. got .. ", and " .. new .. " of them were new to you."
-      .. (missing and " Some of the text was missing, so copy it again to get the rest." or "")
-      .. " You can paste another part.")
+    paperHelp:SetText(T("Read %d, and %d of them were new to you.", got, new)
+      .. (missing and T(" Some of the text was missing, so copy it again to get the rest.") or "")
+      .. (others > 0 and T(" %d were skipped, because they're in another language and have no ID.", others) or "")
+      .. (waiting > 0 and T(" %d are in another language and show up when you meet them.", waiting) or "")
+      .. T(" You can paste another part."))
     EB.Changed()
   end)
 end)
 paper:SetScript("OnHide", function() box:ClearFocus() end)
 
 for i, d in ipairs({
-  { "Sync group", function() EB.Guard(EB.Sync) end }, { "Send to guild", function() EB.Guard(EB.SyncGuild) end },
-  { "Export", function() EB.Guard(OpenExport) end }, { "Import", function() EB.Guard(OpenImport) end },
+  { T("Sync group"), function() EB.Guard(EB.Sync) end }, { T("Send to guild"), function() EB.Guard(EB.SyncGuild) end },
+  { T("Export"), function() EB.Guard(OpenExport) end }, { T("Import"), function() EB.Guard(OpenImport) end },
 }) do
   local b = Btn(win, 92, 20, d[1], d[2])
   b:SetPoint("BOTTOMLEFT", win, "BOTTOMLEFT", PAD + (i - 1) * 96, 6)
@@ -393,7 +394,7 @@ mini:SetScript("OnClick", function() if EB.DB then EB.Guard(Toggle) end end)
 mini:SetScript("OnEnter", function()
   GameTooltip:SetOwner(mini, "ANCHOR_LEFT")
   GameTooltip:SetText("Ember Bestiary")
-  GameTooltip:AddLine("Click to open the book", 0.7, 0.7, 0.7)
+  GameTooltip:AddLine(T("Click to open the book"), 0.7, 0.7, 0.7)
   GameTooltip:Show()
 end)
 mini:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -401,7 +402,7 @@ mini:SetScript("OnLeave", function() GameTooltip:Hide() end)
 ---------------------------------------------------------------- /beast
 local function OnOff(key, what)
   EB.DB[key] = not EB.DB[key]
-  EB.Say(what .. (EB.DB[key] and " on." or " off."))
+  EB.Say(T(what .. (EB.DB[key] and " on." or " off.")))
 end
 
 SLASH_EMBERBESTIARY1 = "/beast"
@@ -409,7 +410,7 @@ SLASH_EMBERBESTIARY2 = "/beasts"
 SLASH_EMBERBESTIARY3 = "/bestiary"
 SlashCmdList["EMBERBESTIARY"] = function(msg)
   if not EB.DB then return end
-  local _, _, cmd, rest = string.find(msg or "", "^%s*(%S*)%s*(.-)%s*$")
+  local _, _, cmd, rest = string.find(msg or "", "^ *([^ ]*) *(.-) *$")
   cmd = string.lower(cmd or "")
   if cmd == "" then
     EB.Guard(Toggle)
@@ -435,31 +436,31 @@ SlashCmdList["EMBERBESTIARY"] = function(msg)
     local name = rest ~= "" and rest or UnitName("target")
     if name and EB.DB.beasts[name] then
       EB.Forget(name)
-      EB.Say("forgot " .. name .. ".")
+      EB.Say(T("forgot %s.", name))
       Refresh()
     else
-      EB.Say("target a creature first, or type its exact name after /beast forget.")
+      EB.Say(T("target a creature first, or type its exact name after /beast forget."))
     end
   elseif cmd == "reset" then
     EB.ResetPlaces()
     win:ClearAllPoints()
     win:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
-    EB.Say("window and bar are back in place. The book is untouched.")
+    EB.Say(T("window and bar are back in place. The book is untouched."))
   elseif cmd ~= "help" then
     win:Show()
     search:SetText(cmd .. (rest ~= "" and " " .. rest or ""))
     EB.Guard(Refresh)
   else
-    EB.Say("/beast opens or closes the book")
-    EB.Say("/beast wolf finds every creature with wolf in its name")
-    EB.Say("/beast sync swaps books with your group. /beast auto turns doing that by itself on or off")
-    EB.Say("/beast guild sends your book to your guild")
-    EB.Say("/beast export and /beast import share the book as text")
-    EB.Say("/beast show turns the health on your target on or off")
-    EB.Say("/beast tip turns the health in the mouse-over box on or off")
-    EB.Say("/beast bar uses my own movable bar instead of the target frame")
-    EB.Say("/beast forget removes your target from the book")
-    EB.Say("/beast check shows what the addon sees, if something looks wrong")
-    EB.Say("/beast reset puts the window and bar back in place")
+    EB.Say(T("/beast opens or closes the book"))
+    EB.Say(T("/beast wolf finds every creature with wolf in its name"))
+    EB.Say(T("/beast sync swaps books with your group. /beast auto turns doing that by itself on or off"))
+    EB.Say(T("/beast guild sends your book to your guild"))
+    EB.Say(T("/beast export and /beast import share the book as text"))
+    EB.Say(T("/beast show turns the health on your target on or off"))
+    EB.Say(T("/beast tip turns the health in the mouse-over box on or off"))
+    EB.Say(T("/beast bar uses my own movable bar instead of the target frame"))
+    EB.Say(T("/beast forget removes your target from the book"))
+    EB.Say(T("/beast check shows what the addon sees, if something looks wrong"))
+    EB.Say(T("/beast reset puts the window and bar back in place"))
   end
 end

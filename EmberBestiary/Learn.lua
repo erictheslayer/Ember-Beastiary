@@ -6,7 +6,6 @@
 -- maximum lies between lo and hi. Every new look can only make the range
 -- smaller, and so can every new fight with the same creature at the same level.
 
-EmberBestiary = {}
 local EB = EmberBestiary
 local HUGE = 1e9
 local ROUNDING = 1   -- a shown percentage can be off by up to this much
