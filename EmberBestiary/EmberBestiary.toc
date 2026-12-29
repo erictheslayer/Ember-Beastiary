@@ -3,7 +3,7 @@
 ## Title-zhCN: Ember Bestiary 生物图鉴
 ## Notes: Learns the real health of every creature you fight, and keeps a book of them. Type /beast
 ## Notes-zhCN: 计算并记录你遇到的每个生物的真实生命值。输入 /beast
-## Version: 0.5.1
+## Version: 0.5.4
 ## SavedVariables: EmberBestiaryDB
 Locale.lua
 Learn.lua

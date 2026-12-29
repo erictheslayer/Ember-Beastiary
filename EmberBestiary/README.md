@@ -1,4 +1,4 @@
-# Ember Bestiary 0.5.1
+# Ember Bestiary 0.5.4
 
 Shows the real health of creatures in Emberveil (1.12.1 client) and keeps a book of everything you fight. Made with Claude.
 
@@ -37,6 +37,8 @@ Close the game and unzip into `Interface\AddOns`, so you get `AddOns\EmberBestia
 
 ## Changelog
 
+- **0.5.4** The open book also updates when you target a new creature or get one from another player. The version is shown at the top of the book.
+- **0.5.3** The book updates while it's open. Creatures killed by someone outside your group are no longer counted when you only had them targeted.
 - **0.5.1** Counts kills that were missed when the target disappeared at once, or when your group or pet landed the last hit. Creatures you only know from others show `-` instead of 0 kills.
 - **0.5.0** Creatures have an ID, so English and Chinese players can swap books.
 - **0.4.0** Chinese client support, with all texts in Simplified Chinese.

@@ -10,7 +10,7 @@ local target            -- { name, level } of the target, if it belongs in the b
 local previous          -- the last fight and its target, for a death reported late
 local seen = { hits = 0, empty = 0, looks = 0, message = 0, log = 0, target = 0, xp = 0 } -- for /beast check
 local useLog = false    -- "chat" or "events": where to read damage if hits come without a number
-EB.VERSION = "0.5.1"
+EB.VERSION = "0.5.4"
 
 function EB.Say(text)
   DEFAULT_CHAT_FRAME:AddMessage("|cffff9a3cEmber Bestiary:|r " .. text)
@@ -61,6 +61,7 @@ local function Finish()
   local e = fight and target and Stored(target.name, target.level)
   local learned = e and EB.Merge(e, fight)
   fight = nil
+  if learned then EB.dirty = true end
   if learned then EB.Tell(target.name, target.level) end
 end
 
@@ -84,6 +85,7 @@ local deaths, logged, loggedCount, said = {}, {}, 0, {}
 local function Kill(name)
   local b = Beast(name)
   b.kills = b.kills + 1
+  EB.dirty = true -- the open book redraws itself
 end
 
 local function Death(name, how)
@@ -103,7 +105,9 @@ local function Death(name, how)
 end
 
 local function FightDied(f, name)
+  f.over = true
   if f.counted or not f.hitAt then return end
+  if f.stranger and not f.helped then return end -- somebody outside the group did it all
   f.counted = true
   Death(name, "target")
 end
@@ -140,7 +144,39 @@ local function DeathLine(line)
   name = EB.Dies(line)
   if not name then return end
   said[name] = GetTime()
-  if fight and target.name == name and UnitIsDead("target") then FightDied(fight, name) end
+  if fight and target.name == name then
+    if UnitIsDead("target") then FightDied(fight, name) end
+  elseif previous and previous.name == name and GetTime() - previous.at < 1
+      and previous.fight.hitAt and previous.at - previous.fight.hitAt < 1 then
+    FightDied(previous.fight, name)
+  end
+end
+
+-- The hit event doesn't say who did it, but the chat lines do. If they only ever
+-- name strangers, it isn't our kill. Without any lines it counts, as before.
+local STRANGERS = { CHAT_MSG_COMBAT_FRIENDLYPLAYER_HITS = true, CHAT_MSG_SPELL_FRIENDLYPLAYER_DAMAGE = true }
+local OURS = {
+  CHAT_MSG_COMBAT_SELF_HITS = true, CHAT_MSG_SPELL_SELF_DAMAGE = true, CHAT_MSG_SPELL_DAMAGESHIELDS_ON_SELF = true,
+  CHAT_MSG_COMBAT_PET_HITS = true, CHAT_MSG_SPELL_PET_DAMAGE = true,
+  CHAT_MSG_COMBAT_PARTY_HITS = true, CHAT_MSG_SPELL_PARTY_DAMAGE = true,
+}
+local function WhoHit(event, line)
+  local f, name = fight, target and target.name
+  if not (f and string.find(line, name, 1, true)) then
+    if not previous or GetTime() - previous.at > 2 then return end
+    f, name = previous.fight, previous.name
+    if not string.find(line, name, 1, true) then return end
+  end
+  if f.helped then return end
+  local ours = OURS[event]
+  if not ours and STRANGERS[event] then
+    ours = EB.GroupIn(line) -- raid members can come through here too
+    if not ours then f.stranger = true end
+  end
+  if ours then
+    f.helped = true
+    if f.over then FightDied(f, name) end
+  end
 end
 
 local changed, lookedAt, lastPercent = 0, nil, nil
@@ -172,6 +208,7 @@ local function NewTarget()
   if zone and zone ~= "" then b.zone = zone end
   b.seen = time and time() or 0
   if not b.levels[level] then b.levels[level] = {} end
+  EB.dirty = true
   EB.Ask(name, level)
   if UnitIsDead("target") or percent <= 0 then return end
   fight = EB.NewFight(percent, percent >= 100 and not UnitAffectingCombat("target"))
@@ -510,16 +547,24 @@ ev:SetScript("OnEvent", function(_, e, a, b, c, d, ...)
   elseif e == "COMBAT_LOG_EVENT_UNFILTERED" then
     if select("#", ...) > 0 then Guard(LogEvent, a, b, c, d, ...)
     else Guard(LogEvent, a, b, c, d, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12) end
-  elseif isLog[e] and useLog == "chat" and target and a then
-    Guard(function() Damage(EB.ReadLog(a, target.name) or 0) end)
+  elseif isLog[e] and a then
+    Guard(WhoHit, e, a)
+    if useLog == "chat" and target then
+      Guard(function() Damage(EB.ReadLog(a, target.name) or 0) end)
+    end
   end
 end)
 
-local nextTick = 0
+local nextTick, nextDraw = 0, 0
 ev:SetScript("OnUpdate", function()
   if not DB or GetTime() < nextTick then return end
   nextTick = GetTime() + 0.1
   Guard(Watch)
   Guard(Draw)
   Guard(EB.Talk, GetTime())
+  -- Right after a change, and once a second anyway, so an open book is never old.
+  if EB.dirty or GetTime() >= nextDraw then
+    EB.dirty, nextDraw = nil, GetTime() + 1
+    Guard(EB.Changed)
+  end
 end)

@@ -56,6 +56,7 @@ function EB.AddId(name, id)
   b.ids = b.ids or {}
   b.ids[id] = true
   names[id] = name
+  EB.dirty = true
   local w = EB.DB.waiting[id]
   if not w then return end
   for level, r in pairs(w) do

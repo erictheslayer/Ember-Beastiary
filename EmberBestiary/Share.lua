@@ -116,6 +116,7 @@ local function Take(record)
     fresh = true
   end
   if lo and EB.Hint(e, lo, hi) then fresh = true end
+  EB.dirty = true
   return true, fresh
 end
 
@@ -192,6 +193,14 @@ local function Members()
 end
 
 function EB.GroupHas(name) return Members()[name] end
+
+-- Does a chat line start with somebody in our group? "Dave hits", "Dave's Fireball"
+function EB.GroupIn(line)
+  for name in pairs(Members()) do
+    if string.find(line, name, 1, true) == 1 then return true end
+  end
+  return false
+end
 
 -- Someone joined or left.
 function EB.Roster()

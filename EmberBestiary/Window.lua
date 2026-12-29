@@ -57,7 +57,7 @@ header:SetPoint("TOPRIGHT", win, "TOPRIGHT", 0, 0)
 header:SetHeight(24)
 local title = Label(win, ORANGE, "GameFontNormal")
 title:SetPoint("TOPLEFT", win, "TOPLEFT", PAD, -5)
-title:SetText("Ember Bestiary")
+title:SetText("Ember Bestiary " .. EB.VERSION)
 
 local function StopDrag()
   if not win.dragging then return end
